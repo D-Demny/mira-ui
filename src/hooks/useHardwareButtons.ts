@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { ObserverStatusActive } from '@/api/types'
 import { getPreset, labelFromUri, presetIndexFromCode, setPreset } from '@/presets'
 import { getSettings } from '@/settings'
@@ -123,6 +123,17 @@ export function useHardwareButtons({
   volumeDisabledRef.current = volumeDisabled
   const statusRef = useRef(status)
   statusRef.current = status
+  // effect events, so the button listeners below attach once: their cleanups
+  // clear the hold and double-press timers, dropping a press already in progress
+  const togglePower = useEffectEvent(() => onTogglePowerMenu())
+  const openScreensaver = useEffectEvent(() => onScreensaver())
+  const openDebug = useEffectEvent(() => onOpenDebug())
+  const playPreset = useEffectEvent((uri: string) => playContext(uri))
+  const notifyEvent = useEffectEvent<NotifyFn>((message, opts) => notify(message, opts))
+  const wrapTransfer = useEffectEvent((action: () => void) => {
+    if (wrapActionWithTransfer) wrapActionWithTransfer(action)
+    else action()
+  })
 
   // sync volume from the device when not mid turn
   useEffect(() => {
@@ -346,9 +357,9 @@ export function useHardwareButtons({
       if (cur && cur.context_uri) {
         const label = cur.context_name || labelFromUri(cur.context_uri)
         setPreset(idx, { contextUri: cur.context_uri, label })
-        notify(`Saved "${label}" to preset ${idx}`, { variant: 'success' })
+        notifyEvent(`Saved "${label}" to preset ${idx}`, { variant: 'success' })
       } else {
-        notify('Nothing playing to save', { variant: 'warning' })
+        notifyEvent('Nothing playing to save', { variant: 'warning' })
       }
     }
 
@@ -375,7 +386,7 @@ export function useHardwareButtons({
         }
         chordTimer = window.setTimeout(() => {
           chordTimer = undefined
-          onOpenDebug()
+          openDebug()
         }, CHORD_MS)
       }
     }
@@ -398,17 +409,11 @@ export function useHardwareButtons({
         // only claim success once the play actually lands
         const uri = preset.contextUri
         if (uri == null) return
-        if (wrapActionWithTransfer) {
-          wrapActionWithTransfer(() => {
-            void Promise.resolve(playContext(uri))
-              .then(() => notify(`Playing from ${preset.label}`))
-              .catch(() => notify(`Couldn't play ${preset.label}`, { variant: 'error' }))
-          })
-        } else {
-          void Promise.resolve(playContext(uri))
-            .then(() => notify(`Playing from ${preset.label}`))
-            .catch(() => notify(`Couldn't play ${preset.label}`, { variant: 'error' }))
-        }
+        wrapTransfer(() => {
+          void Promise.resolve(playPreset(uri))
+            .then(() => notifyEvent(`Playing from ${preset.label}`))
+            .catch(() => notifyEvent(`Couldn't play ${preset.label}`, { variant: 'error' }))
+        })
       }
       // unassigned slots (2-4 until saved) just do nothing
     }
@@ -420,7 +425,7 @@ export function useHardwareButtons({
       for (const t of Object.values(holdTimers)) if (t != null) window.clearTimeout(t)
       clearChord()
     }
-  }, [playContext, notify, onOpenDebug, wrapActionWithTransfer])
+  }, [])
 
   // power button controls
   useEffect(() => {
@@ -446,11 +451,11 @@ export function useHardwareButtons({
         // second tap within the window -> double press -> screensaver
         window.clearTimeout(pendingSingle)
         pendingSingle = undefined
-        onScreensaver()
+        openScreensaver()
       } else {
         pendingSingle = window.setTimeout(() => {
           pendingSingle = undefined
-          onTogglePowerMenu()
+          togglePower()
         }, POWER_DOUBLE_MS)
       }
     }
@@ -461,7 +466,9 @@ export function useHardwareButtons({
       window.removeEventListener('keyup', onKeyUp)
       if (pendingSingle != null) window.clearTimeout(pendingSingle)
     }
-  }, [onTogglePowerMenu, onScreensaver])
+    // never re-run: a re-render mid-gesture would clear `pendingSingle` and
+    // swallow the second press
+  }, [])
 
   // clean up timers
   useEffect(
