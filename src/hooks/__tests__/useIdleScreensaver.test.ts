@@ -20,6 +20,7 @@ describe('idleScreensaverEligible', () => {
       busy: false,
       consentOpen: false,
       updateCardOpen: false,
+      onboarding: false,
       loading: false,
       status: idle,
       ...over,
@@ -35,6 +36,7 @@ describe('idleScreensaverEligible', () => {
     ['something else owns the screen', { busy: true }],
     ['the consent card is waiting on an answer', { consentOpen: true }],
     ['the update card is up', { updateCardOpen: true }],
+    ['the onboarding wizard owns the screen (ticket10-7 G15)', { onboarding: true }],
     ['we are still loading', { loading: true }],
     ['the daemon has not answered yet', { status: null }],
     ['something is playing', { status: activeStatus }],
@@ -60,6 +62,7 @@ describe('useIdleScreensaver', () => {
       busy: false,
       consentOpen: false,
       updateCardOpen: false,
+      onboarding: false,
       loading: false,
       status: idle,
       onOpen: vi.fn(),
@@ -81,6 +84,13 @@ describe('useIdleScreensaver', () => {
   it('never opens while something else owns the screen', () => {
     const onOpen = vi.fn()
     renderHook(() => useIdleScreensaver(params({ busy: true, onOpen })))
+    advance(SCREENSAVER_AUTO_MS * 2)
+    expect(onOpen).not.toHaveBeenCalled()
+  })
+
+  it('never opens over the onboarding wizard (ticket10-7 G15)', () => {
+    const onOpen = vi.fn()
+    renderHook(() => useIdleScreensaver(params({ onboarding: true, onOpen })))
     advance(SCREENSAVER_AUTO_MS * 2)
     expect(onOpen).not.toHaveBeenCalled()
   })

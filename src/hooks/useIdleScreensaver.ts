@@ -14,6 +14,10 @@ export interface IdleEligibility {
   /** neither counts as busy, but neither wants a screensaver over it either */
   consentOpen: boolean
   updateCardOpen: boolean
+  /** a guided onboarding flow owns the screen (ticket10-7 G15): the saver
+   * must not cover it — the wizard would sit under a clock until any input
+   * woke it, losing the flow's place in the UI */
+  onboarding: boolean
   loading: boolean
   status: ObserverStatus | null
 }
@@ -23,8 +27,8 @@ export interface IdleEligibility {
  * a boot, a setup, a card waiting on an answer, or anything playing.
  */
 export function idleScreensaverEligible(input: IdleEligibility): boolean {
-  const { open, busy, consentOpen, updateCardOpen, loading, status } = input
-  if (open || busy || consentOpen || updateCardOpen || loading) return false
+  const { open, busy, consentOpen, updateCardOpen, onboarding, loading, status } = input
+  if (open || busy || consentOpen || updateCardOpen || onboarding || loading) return false
   return status != null && status.active !== true && status.setting_up !== true
 }
 

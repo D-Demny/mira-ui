@@ -355,6 +355,11 @@ function AppContent() {
     busy: overlayBusy,
     consentOpen: false, // fork: no consent overlay (excluded)
     updateCardOpen: false, // fork: no update card (excluded)
+    // ticket10-7 G15: the USB-tethering onboarding wizard is a guided flow —
+    // the saver must not cover it (any input would wake it, losing the flow's
+    // place in the UI). The chooser and the reconnecting screens keep the
+    // pre-Epic-10 behavior: the saver covers them, any input wakes it.
+    onboarding: offlineScreen === 'tethering-onboarding',
     loading,
     status: realStatus,
     onOpen: openScreensaverAuto,
