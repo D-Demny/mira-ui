@@ -7,6 +7,10 @@ import type { NotifyFn } from '@/notify/notifyContext'
 // issue #79: after a decline the prompt stays quiet for this long; the next
 // interaction then asks again
 export const DEFAULT_DEVICE_PROMPT_SUPPRESS_MS = 10 * 60 * 1000
+// issue #138: synthetic native-group default devices carry a "group:" prefix
+// (mirrors the daemon's maGroupIDPrefix); playback resolves group→master and
+// observer/status reports the MASTER id, so comparisons must strip the prefix.
+const MA_GROUP_ID_PREFIX = 'group:'
 
 /** the open prompt: the deferred interaction plus its switch target */
 export interface DefaultDevicePromptState {
@@ -69,9 +73,17 @@ export function useDefaultDevicePrompt({
       // a prompt is already up: swallow the extra interaction rather than
       // replacing the deferred one
       if (prompt != null) return true
-      const defaultId = isMa ? getSettings().maDefaultDeviceId : getSettings().defaultDeviceId
+      const defaultIdRaw = isMa ? getSettings().maDefaultDeviceId : getSettings().defaultDeviceId
+      // Synthetic native-group entries are "group:<master-id>" and play on the
+      // master (issue #138); observer/status reports the master id, so compare
+      // against the resolved master. Otherwise a group default never matches
+      // and the switch prompt re-appears on every interaction (loop).
+      const defaultId =
+        defaultIdRaw != null && defaultIdRaw.startsWith(MA_GROUP_ID_PREFIX)
+          ? defaultIdRaw.slice(MA_GROUP_ID_PREFIX.length)
+          : defaultIdRaw
       if (
-        defaultId == null ||
+        defaultIdRaw == null ||
         status?.active !== true ||
         status.device_id === defaultId ||
         suppressedUntilRef.current > Date.now()
@@ -79,7 +91,9 @@ export function useDefaultDevicePrompt({
         action()
         return false
       }
-      const device = sourceDevices.find((d) => d.id === defaultId)
+      // the RAW id is kept for the lookup and the prompt: the group entry
+      // exists in maDevices and the daemon resolves group→master on select
+      const device = sourceDevices.find((d) => d.id === defaultIdRaw)
       if (device == null) {
         // the stored default is not in the active source's list (vanished or
         // from the other source) — nothing to switch to, so the interaction
@@ -87,7 +101,7 @@ export function useDefaultDevicePrompt({
         action()
         return false
       }
-      setPrompt({ action, deviceId: defaultId, deviceName: device.name })
+      setPrompt({ action, deviceId: defaultIdRaw, deviceName: device.name })
       return true
     },
     [prompt, status, sourceDevices, isMa],

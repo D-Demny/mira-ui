@@ -1348,6 +1348,11 @@ export function MainMenuView({
   // and swaps in on arrival without a loading state (no 'Lade…' flash, and a
   // failed revalidation keeps the stale history on screen instead of an
   // error card). Freshness is unchanged: every confirmed entry still fetches.
+  // issue #138: the daemon's /ma/playlists sorts by recency (newest first) and
+  // the UI caches the list for 5 min (usePlaylists CACHE_TTL_MS), so after
+  // playback the cached order is stale and hides the daemon's recency order.
+  // Refresh on confirmed entry into the playlists pane (refetch clears the
+  // cache first), mirroring the 'recent' pane above.
   const prevCategoryIdRef = useRef(activeCategoryId)
   useEffect(() => {
     const prev = prevCategoryIdRef.current
@@ -1355,7 +1360,32 @@ export function MainMenuView({
     if (activeCategoryId === 'recent' && prev !== 'recent') {
       void refreshRecent()
     }
-  }, [activeCategoryId, refreshRecent])
+    if (activeCategoryId === 'playlists' && prev !== 'playlists') {
+      void refetchPlaylists()
+    }
+  }, [activeCategoryId, refreshRecent, refetchPlaylists])
+
+  // Playlist-recency auto-refresh (user-reported: a playlist played from the
+  // carousel did not move to the front of the 'Playlists' pane until a reload).
+  // The daemon's /ma/playlists sorts by last-played recency, but the UI caches it
+  // for 5 min (usePlaylists CACHE_TTL_MS) and only refetched on confirmed pane
+  // ENTRY — playing from the carousel while already inside the 'playlists'
+  // category causes no transition, so the stale order stayed put. The observer
+  // status carries the playing context (context_uri, e.g. 'library://playlist/79')
+  // and is polled every 3s; when it changes to a new non-empty context, refetch
+  // (which clears the cache) so the newly played playlist moves to the front
+  // without a reload. Keyed on the context SCALAR only — the observer's 3s object
+  // churn never re-triggers it, and the initial mount does not refetch (prev
+  // starts equal to the current value).
+  const nowPlayingContextUri = nowPlaying?.context_uri ?? ''
+  const prevContextUriRef = useRef(nowPlayingContextUri)
+  useEffect(() => {
+    const prev = prevContextUriRef.current
+    prevContextUriRef.current = nowPlayingContextUri
+    if (nowPlayingContextUri !== '' && nowPlayingContextUri !== prev) {
+      void refetchPlaylists()
+    }
+  }, [nowPlayingContextUri, refetchPlaylists])
 
   // stable across renders so the memoized carousel cards (bug8.2) never see a
   // changed onCardTap and re-render for nothing
