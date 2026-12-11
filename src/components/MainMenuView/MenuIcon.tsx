@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import type { MenuIconName } from './mockData'
 
 interface MenuIconProps {
@@ -5,7 +6,10 @@ interface MenuIconProps {
   size?: number
 }
 
-export function MenuIcon({ name, size = 24 }: MenuIconProps) {
+// perf (scroll FPS): memo — the icon name/size are the ONLY props and they
+// are stable per slot, so a tile re-render (focus flip) never rebuilds the
+// SVG subtree; on a dial tick the icons of all unfocused tiles bail out.
+const MenuIconImpl = function MenuIcon({ name, size = 24 }: MenuIconProps) {
   const common = {
     width: size,
     height: size,
@@ -126,3 +130,5 @@ export function MenuIcon({ name, size = 24 }: MenuIconProps) {
       )
   }
 }
+
+export const MenuIcon = memo(MenuIconImpl)

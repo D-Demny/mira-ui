@@ -412,13 +412,21 @@ export function MainMenuView({
   // even when nothing changed; key the snapshot on the scalars that actually
   // feed the cards so card identities survive the polls (bug8.2)
   // bug3: the full queue (daemon caps it) feeds the 'Läuft gerade' cards
-  const nowPlayingQueueKey = (nowPlaying?.next_tracks ?? [])
-    .map((track) =>
-      track
-        ? `${track.track_id}|${track.uri}|${track.name}|${track.artist}|${track.image_url}`
-        : '',
-    )
-    .join('\u0000')
+  // perf (scroll FPS): memo — the observer hands over a fresh status object
+  // every 3s poll even when nothing changed, but between polls the queue is
+  // tick-stable; rebuilding the key string per dial tick (queue can be long)
+  // was pure waste.
+  const nowPlayingQueueKey = useMemo(
+    () =>
+      (nowPlaying?.next_tracks ?? [])
+        .map((track) =>
+          track
+            ? `${track.track_id}|${track.uri}|${track.name}|${track.artist}|${track.image_url}`
+            : '',
+        )
+        .join('\u0000'),
+    [nowPlaying],
+  )
 
   // ticket 9.3: useHomeSelectedEntities() returns fresh view objects on every
   // render — collapse the per-entity state into a scalar key (like
@@ -1445,7 +1453,17 @@ export function MainMenuView({
       ? confirmedCategory.cards[focus.contentIndex]
       : displayedCategory.cards[0]
   const focusedArt = focusedCard?.art
-  useColorExtract(focusedArt)
+  // perf (scroll FPS): debounce the extraction kickoff — while the dial walks
+  // the list the ambient backdrop is frozen (bug58), so extracting mid-dial
+  // only burns main-thread canvas work nobody sees; 180ms of stillness starts
+  // it instead (cache stays warm, post-settle paint immediate).
+  const [settledArt, setSettledArt] = useState(focusedArt)
+  useEffect(() => {
+    if (focusedArt === settledArt) return
+    const t = window.setTimeout(() => setSettledArt(focusedArt), 180)
+    return () => window.clearTimeout(t)
+  }, [focusedArt, settledArt])
+  useColorExtract(settledArt)
   const ambientAccent = focusedArt ? colorCacheGet(focusedArt) : null
 
   // bug47 R2 (F3): the last warmed band per category — the index range plus
@@ -1689,6 +1707,9 @@ export function MainMenuView({
               onRowTap={handleSettingsRowTap}
               onSliderChange={handleSliderChange}
               onToggleAuto={handleToggleAuto}
+              // perf (scroll FPS): dial ticks move focus instantly (bug47
+              // idiom); smooth interpolation per tick stacks animations
+              scrollBehavior={focus.contentMoveKind === 'dial' ? 'auto' : 'smooth'}
             />
           </div>
         ) : displayedCategory.id === 'home' ? (

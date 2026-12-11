@@ -136,6 +136,408 @@ const TOUCH_SCROLL_IDLE_MS = 400
 // icons are usually generic). Covers deliberately get NO zone icon: their
 // ^ / v buttons ARE the arrows in the mockup.
 
+// perf (scroll FPS): the three zone slots as memoized leaf components. On a
+// dial tick focusedIndex flips on exactly TWO slots, so with tick-stable
+// props (frozen zone models from the useMemo above, stable callbacks, stable
+// registerSlot) React bails out of the other tiles entirely instead of
+// diffing their full subtrees every tick — the dashboard was the dominant
+// per-tick cost on the device. The JSX below is the previous inline map body
+// verbatim; only the closure sources changed (props instead of render scope).
+
+interface HoldHandlerProps {
+  // ticket 9.6 W2-3a hold machinery (parent-owned, stable across renders)
+  startHold: (key: string, e: React.PointerEvent, onHold: () => void) => void
+  moveHold: (key: string, e: React.PointerEvent) => void
+  releaseHold: (key: string) => void
+  isHeldClick: (key: string) => boolean
+}
+
+interface SceneSlotViewProps {
+  slot: SceneSlotModel
+  // LINEAR focus-chain index (scenes occupy 0..sceneRow)
+  chainIndex: number
+  isFocused: boolean
+  onTap: (chainIndex: number) => void
+  registerSlot: (index: number, el: HTMLElement | null) => void
+}
+
+const SceneSlotView = memo(function SceneSlotView({
+  slot,
+  chainIndex,
+  isFocused,
+  onTap,
+  registerSlot,
+}: SceneSlotViewProps) {
+  // bug59 idiom (ContentCarousel.attachRef): ONE stable callback per slot so
+  // React does not detach/reattach the registry ref on every re-render
+  const attachRef = useCallback(
+    (el: HTMLElement | null) => registerSlot(chainIndex, el),
+    [chainIndex, registerSlot],
+  )
+  return (
+    <div
+      // W2-4: focus-chain registry (scene slots occupy chain indices 0..sceneRow)
+      ref={attachRef}
+      className={`${styles.sceneBtn}${slot.isPlaceholder ? ` ${styles.placeholder}` : ''}${
+        isFocused ? ` ${styles.focused}` : ''
+      }`}
+      // real entities only — placeholders keep entityId null and the
+      // attribute is omitted (a press toasts instead, see above)
+      data-entity-id={slot.entityId}
+      data-dashboard-placeholder={slot.isPlaceholder ? 'true' : undefined}
+      // issue #57 T1: scene slots occupy chain indices 0..sceneRow
+      onClick={() => onTap(chainIndex)}
+    >
+      {/* issue #57 T3: per-slot icon (HA icon first, then label map) */}
+      <MenuIcon name={sceneMenuIcon(slot.icon, slot.label)} size={20} />
+      <span className={styles.sceneLabel}>{slot.label}</span>
+    </div>
+  )
+})
+
+interface LightTileViewProps extends HoldHandlerProps {
+  tile: LightTileModel
+  // index within the light grid (hold key + placeholder key)
+  index: number
+  // LINEAR chain index (lights start after the scene row)
+  chainIndex: number
+  isFocused: boolean
+  onTap: (chainIndex: number) => void
+  onHold: (tile: LightTileModel) => void
+  registerSlot: (index: number, el: HTMLElement | null) => void
+}
+
+const LightTileView = memo(function LightTileView({
+  tile,
+  index,
+  chainIndex,
+  isFocused,
+  onTap,
+  onHold,
+  startHold,
+  moveHold,
+  releaseHold,
+  isHeldClick,
+  registerSlot,
+}: LightTileViewProps) {
+  const attachRef = useCallback(
+    (el: HTMLElement | null) => registerSlot(chainIndex, el),
+    [chainIndex, registerSlot],
+  )
+  // issue #57 T4 readout rule: an OFF dimmable tile shows '0%' next
+  // to 'Aus' (its level is known to be zero); ON with a KNOWN level
+  // shows the number; ON without one (level unknown) shows no number
+  // at all. Non-dimmable tiles keep the plain rule (the level as
+  // reported, null → nothing).
+  const pct =
+    !tile.isOn && tile.dimmable
+      ? '0%'
+      : tile.brightnessPct !== null
+        ? `${tile.brightnessPct}%`
+        : null
+  return (
+    <div
+      // W2-4: focus-chain registry (lights start after the scene row)
+      ref={attachRef}
+      className={`${styles.lightTile}${tile.isOn ? ` ${styles.tileIsOn}` : ` ${styles.tileIsOff}`}${tile.fadingOff ? ` ${styles.tileFadingOff}` : ''}${tile.isPlaceholder ? ` ${styles.placeholder}` : ''}${
+        isFocused ? ` ${styles.focused}` : ''
+      }`}
+      data-entity-id={tile.entityId}
+      data-dashboard-placeholder={tile.isPlaceholder ? 'true' : undefined}
+      // W2-3a: holdable ONLY when dimmable — placeholders are dimmable by
+      // design, so they hold too (the parent routes the null-entity model)
+      onPointerDown={
+        tile.dimmable ? (e) => startHold(`light-${index}`, e, () => onHold(tile)) : undefined
+      }
+      onPointerMove={tile.dimmable ? (e) => moveHold(`light-${index}`, e) : undefined}
+      onPointerUp={tile.dimmable ? () => releaseHold(`light-${index}`) : undefined}
+      onPointerCancel={tile.dimmable ? () => releaseHold(`light-${index}`) : undefined}
+      onClick={() => {
+        if (isHeldClick(`light-${index}`)) return // the hold already handled it
+        // issue #57 T1: lights start after the scene row
+        onTap(chainIndex)
+      }}
+    >
+      <span className={styles.tileIcon}>
+        {/* issue #57 T4: per-tile icon (HA icon first, then label map) */}
+        <MenuIcon name={lightMenuIcon(tile.icon, tile.label)} size={20} />
+      </span>
+      <div className={styles.tileBody}>
+        <span className={styles.tileLabel}>{tile.label}</span>
+        <div className={styles.tileReadout}>
+          <span className={styles.brightnessBar}>
+            {/* issue #60: the fill stays mounted at its last level for
+              the whole turn-off transition window (stale HA
+              brightness until the fade settles) — the tile's
+              .tileFadingOff class keeps that state on the warm
+              amber accent, so the slider never flashes green */}
+            {tile.brightnessPct !== null && (
+              <>
+                <span
+                  className={styles.brightnessFill}
+                  style={{ width: `${tile.brightnessPct}%` }}
+                />
+                <span className={styles.knob} style={{ left: `${tile.brightnessPct}%` }} />
+              </>
+            )}
+          </span>
+          <span className={styles.stateCol}>
+            {pct !== null && <span className={styles.pct}>{pct}</span>}
+            <span className={styles.state}>{tile.isOn ? 'An' : 'Aus'}</span>
+          </span>
+        </div>
+      </div>
+    </div>
+  )
+})
+
+interface CoverColumnViewProps extends HoldHandlerProps {
+  col: CoverColumnModel
+  // index within the cover columns (hold key + placeholder key)
+  index: number
+  // LINEAR chain index (covers start after scenes + lights)
+  chainIndex: number
+  isFocused: boolean
+  onAction: (chainIndex: number, direction: 'up' | 'down') => void
+  onHold: (chainIndex: number) => void
+  onSetPosition: (column: CoverColumnModel, position: number) => void
+  onTapped: (index: number) => void
+  showToast: (label: string) => void
+  registerSlot: (index: number, el: HTMLElement | null) => void
+}
+
+const CoverColumnView = memo(function CoverColumnView({
+  col,
+  index,
+  chainIndex,
+  isFocused,
+  onAction,
+  onHold,
+  onSetPosition,
+  onTapped,
+  showToast,
+  startHold,
+  moveHold,
+  releaseHold,
+  isHeldClick,
+  registerSlot,
+}: CoverColumnViewProps) {
+  const attachRef = useCallback(
+    (el: HTMLElement | null) => registerSlot(chainIndex, el),
+    [chainIndex, registerSlot],
+  )
+
+  // issue #63, inverted for this device in issue #76: direct positioning from
+  // the position SLIDER — pointer handlers on [data-cover-track] (the
+  // .coverTrack groove). One session per column instance (the old parent map
+  // keyed it per column anyway): pointerdown records the press origin and
+  // sends the target position IMMEDIATELY (a tap is exactly one send),
+  // pointermove re-sends it ONLY when the integer changes (one command per
+  // crossed scale step, sub-integer drift stays silent), pointerup re-sends
+  // the final value iff its integer differs from the last send. The POINTER's
+  // target is the % DOWN from the track's top edge, clamped + rounded to a
+  // whole percent — where the finger/thumb sits on the track, matching the
+  // scale labels beside it. ISSUE #76: the SENT HA value is the inverse of
+  // that, `100 - pctDown` — this device's cover entity reports
+  // current_position opposite to the HA convention, and the thumb rides
+  // thumbTopPct = 100 - positionPct (the ONE chokepoint, derived in
+  // homeDashboard.ts), so dragging toward the TOP sends high values and an
+  // open cover ends with its thumb on top. Readout and control share that
+  // same single flip and can never diverge. A SHORT tap (pointer travel ≤
+  // HOLD_SLOP_PX) additionally re-roots the dial onto the column via
+  // onTapped — exactly like tapping one of its ▲ / ▼ buttons; a drag never
+  // does. Placeholder columns only toast: no session is recorded, so moves
+  // and release are ignored. REAL covers without a known position are fully
+  // operable too — the thumb just stays hidden until HA reports
+  // attributes.current_position (issue #63 decision).
+  const trackStateRef = useRef<{
+    pointerId: number
+    originY: number
+    lastSent: number | null
+    moved: boolean
+  } | null>(null)
+
+  // the integer % DOWN from the track's top edge for a pointer at `clientY`
+  // (0 = top, 100 = bottom), clamped + rounded to a whole percent — where the
+  // pointer's thumb position lands on the track (issue #76: the SENT HA value
+  // is its inverse, applied at each send site below). A zero-height rect
+  // (first paint / jsdom) degrades to a full-range clamp at the pointer
+  // position — never NaN.
+  const targetAt = (track: HTMLElement, clientY: number): number => {
+    const rect = track.getBoundingClientRect()
+    const height = rect.height > 0 ? rect.height : 1
+    return Math.min(100, Math.max(0, Math.round(((clientY - rect.top) / height) * 100)))
+  }
+
+  const handleTrackPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (col.isPlaceholder) {
+      // a placeholder column has no entity to position — toast only
+      showToast(col.label)
+      return
+    }
+    const track = e.currentTarget
+    // keep receiving moves even when the pointer drifts off the thin groove —
+    // guarded: jsdom (and some test envs) lack setPointerCapture on elements
+    if (typeof track.setPointerCapture === 'function') {
+      try {
+        track.setPointerCapture(e.pointerId)
+      } catch {
+        // ignore — capture is a nicety, positioning works without it
+      }
+    }
+    // the FIRST command of the press: a tap sends exactly this one value —
+    // issue #76: the sent HA position is the inverse of the % down (so a press
+    // at the TOP sends ~100 and lands an open cover's thumb on top)
+    const target = targetAt(track, e.clientY)
+    const position = 100 - target
+    onSetPosition(col, position)
+    trackStateRef.current = {
+      pointerId: e.pointerId,
+      originY: e.clientY,
+      lastSent: position,
+      moved: false,
+    }
+  }
+
+  const handleTrackPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const s = trackStateRef.current
+    if (!s || e.pointerId !== s.pointerId) return
+    // travel beyond the slop makes this a DRAG (never a tap) — the same
+    // HOLD_SLOP_PX scale as the hold handlers above
+    if (Math.abs(e.clientY - s.originY) > HOLD_SLOP_PX) s.moved = true
+    const target = targetAt(e.currentTarget, e.clientY)
+    // issue #76: compare + send the inverse of the % down — the sent value
+    // changes iff the integer % down does, so "one send per integer change"
+    // (sub-integer drift stays silent) is preserved exactly
+    const position = 100 - target
+    if (position !== s.lastSent) {
+      onSetPosition(col, position)
+      s.lastSent = position
+    }
+  }
+
+  const handleTrackPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const s = trackStateRef.current
+    if (!s || e.pointerId !== s.pointerId) return
+    trackStateRef.current = null
+    // release: send the final value iff its integer changed since the last send
+    // (issue #76: the sent value is again the inverse of the % down)
+    const target = targetAt(e.currentTarget, e.clientY)
+    const position = 100 - target
+    if (position !== s.lastSent) onSetPosition(col, position)
+    // a SHORT tap (≤ slop travel) re-roots the dial onto this column — the
+    // same rule as the ▲ / ▼ buttons; a drag never does
+    if (!s.moved) {
+      onTapped(chainIndex)
+    }
+  }
+
+  const handleTrackPointerCancel = () => {
+    // a cancelled press sends nothing further — just drop the session
+    trackStateRef.current = null
+  }
+
+  // issue #62: which ^/v button is ACTIVE while the cover moves —
+  // 'opening' lights ^ (up), 'closing' lights v (down); settled
+  // or unknown states light neither. Read live from the store
+  // state on every render, so the highlight follows the real
+  // motion and clears as soon as HA reports the settled state.
+  const activeDirection = col.state === 'opening' ? 'up' : col.state === 'closing' ? 'down' : null
+
+  return (
+    <div
+      // W2-4: focus-chain registry (covers start after scenes + lights)
+      ref={attachRef}
+      className={`${styles.coverColumn}${col.isPlaceholder ? ` ${styles.placeholder}` : ''}${
+        isFocused ? ` ${styles.focused}` : ''
+      }`}
+      data-entity-id={col.entityId}
+      data-dashboard-placeholder={col.isPlaceholder ? 'true' : undefined}
+    >
+      <span className={styles.coverLabel}>{col.label}</span>
+      {/* issue #57 T5, reworked in issue #64: control row — three
+      elements side by side: the stacked ^ / v BUTTON TILES on
+      the LEFT, the vertical position SLIDER (track + thumb) in
+      the MIDDLE and the static percentage SCALE on the RIGHT */}
+      <div className={styles.coverRow}>
+        <span className={styles.coverBtns}>
+          {/* W2-3a: BOTH ^ and v trigger the COLUMN hold (same key) — the
+          hold is per cover, not per button; a fired hold suppresses
+          the short-press of that same press on either button */}
+          <span
+            className={`${styles.coverBtn}${activeDirection === 'up' ? ` ${styles.coverBtnActive}` : ''}`}
+            data-cover-action="up"
+            onPointerDown={(e) => startHold(`cover-${index}`, e, () => onHold(chainIndex))}
+            onPointerMove={(e) => moveHold(`cover-${index}`, e)}
+            onPointerUp={() => releaseHold(`cover-${index}`)}
+            onPointerCancel={() => releaseHold(`cover-${index}`)}
+            onClick={() => {
+              if (isHeldClick(`cover-${index}`)) return // the hold already handled it
+              // issue #57 T1: covers start after scenes + lights
+              onAction(chainIndex, 'up')
+            }}
+          >
+            {/* issue #75: real arrow glyph (was the plain '^' letter) */}▲
+          </span>
+          <span
+            className={`${styles.coverBtn}${activeDirection === 'down' ? ` ${styles.coverBtnActive}` : ''}`}
+            data-cover-action="down"
+            onPointerDown={(e) => startHold(`cover-${index}`, e, () => onHold(chainIndex))}
+            onPointerMove={(e) => moveHold(`cover-${index}`, e)}
+            onPointerUp={() => releaseHold(`cover-${index}`)}
+            onPointerCancel={() => releaseHold(`cover-${index}`)}
+            onClick={() => {
+              if (isHeldClick(`cover-${index}`)) return // the hold already handled it
+              // issue #57 T1: covers start after scenes + lights
+              onAction(chainIndex, 'down')
+            }}
+          >
+            {/* issue #75: real arrow glyph (was the plain 'v' letter) */}▼
+          </span>
+        </span>
+        {/* issue #57 T5, reworked in issue #64, made interactive in
+        issue #63, inverted for this device in issue #76: the vertical
+        position slider — a visible track (groove) with an amber THUMB
+        handle. The [data-cover-track] element below is the drag/tap
+        TARGET for direct positioning (handlers above): the pointer's %
+        DOWN from the track's top edge is where the thumb lands, and the
+        SENT HA value is its inverse (100 - pctDown), because this
+        device's entity reports current_position opposite to the HA
+        convention. The thumb rides thumbTopPct = 100 - positionPct —
+        the ONE chokepoint derived in homeDashboard.ts, so readout and
+        control share one flip: physically open (raw 100) → thumb TOP,
+        physically closed (raw 0) → BOTTOM. The static scale beside it
+        is UNCHANGED: '0% (Auf)' at the TOP down to '100% (Zu)' at the
+        BOTTOM, each label pinned to its exact track height (top:
+        <value>%, vertically centered). */}
+        <div className={styles.coverSlider}>
+          <div
+            className={styles.coverTrack}
+            data-cover-track="true"
+            onPointerDown={handleTrackPointerDown}
+            onPointerMove={handleTrackPointerMove}
+            onPointerUp={handleTrackPointerUp}
+            onPointerCancel={handleTrackPointerCancel}
+          >
+            {/* issue #76: the thumb rides thumbTopPct = 100 - positionPct
+                  (the derived chokepoint in homeDashboard.ts), so this
+                  device's raw 100 (physically open) lands at the TOP */}
+            {col.thumbTopPct !== null && (
+              <span className={styles.coverThumb} style={{ top: `${col.thumbTopPct}%` }} />
+            )}
+          </div>
+          <span className={styles.coverScale}>
+            {[0, 25, 50, 75, 100].map((mark) => (
+              <span key={mark} style={{ top: `${mark}%` }}>
+                {mark === 0 ? '0% (Auf)' : mark === 100 ? '100% (Zu)' : `${mark}%`}
+              </span>
+            ))}
+          </span>
+        </div>
+      </div>
+    </div>
+  )
+})
 function HomeDashboardViewImpl({
   entities,
   focusedIndex,
@@ -193,13 +595,16 @@ function HomeDashboardViewImpl({
   // .map() render paths as the zones below.
   const gridRef = useRef<HTMLDivElement>(null)
   const slotEls = useRef(new Map<number, HTMLElement>())
-  const setSlotEl = (index: number, el: HTMLElement | null) => {
+  // perf (scroll FPS): stable identity — handed to the memoized tile
+  // components as their registerSlot prop; a plain function would be
+  // re-created every render and defeat their bail-out.
+  const setSlotEl = useCallback((index: number, el: HTMLElement | null) => {
     if (el) {
       slotEls.current.set(index, el)
     } else {
       slotEls.current.delete(index)
     }
-  }
+  }, [])
 
   // perf (scroll FPS): one-shot geometry cache for the dial ticks below. On
   // mount and on every zone-model change this effect measures each slot's
@@ -327,32 +732,38 @@ function HomeDashboardViewImpl({
     }
   }, [])
 
-  const getHoldState = (key: string) => {
+  // perf (scroll FPS): the hold machinery is STABLE (empty-dep callbacks over
+  // the ref map) so it can be handed to the memoized tile components without
+  // breaking their bail-out.
+  const getHoldState = useCallback((key: string) => {
     let s = holdStateRef.current.get(key)
     if (!s) {
       s = { timer: undefined, origin: null, held: false }
       holdStateRef.current.set(key, s)
     }
     return s
-  }
+  }, [])
 
-  const startHold = (key: string, e: React.PointerEvent, onHold: () => void) => {
-    const s = getHoldState(key)
-    // a fresh press clears any stale suppression flag and re-arms the timer
-    s.held = false
-    if (s.timer !== undefined) {
-      window.clearTimeout(s.timer)
-      s.timer = undefined
-    }
-    s.origin = { x: e.clientX, y: e.clientY }
-    s.timer = window.setTimeout(() => {
-      s.timer = undefined
-      s.held = true
-      onHold()
-    }, CARD_HOLD_MS)
-  }
+  const startHold = useCallback(
+    (key: string, e: React.PointerEvent, onHold: () => void) => {
+      const s = getHoldState(key)
+      // a fresh press clears any stale suppression flag and re-arms the timer
+      s.held = false
+      if (s.timer !== undefined) {
+        window.clearTimeout(s.timer)
+        s.timer = undefined
+      }
+      s.origin = { x: e.clientX, y: e.clientY }
+      s.timer = window.setTimeout(() => {
+        s.timer = undefined
+        s.held = true
+        onHold()
+      }, CARD_HOLD_MS)
+    },
+    [getHoldState],
+  )
 
-  const moveHold = (key: string, e: React.PointerEvent) => {
+  const moveHold = useCallback((key: string, e: React.PointerEvent) => {
     const s = holdStateRef.current.get(key)
     if (!s || s.timer === undefined) return
     const origin = s.origin
@@ -365,9 +776,9 @@ function HomeDashboardViewImpl({
       s.timer = undefined
       s.origin = null
     }
-  }
+  }, [])
 
-  const releaseHold = (key: string) => {
+  const releaseHold = useCallback((key: string) => {
     const s = holdStateRef.current.get(key)
     if (!s) return
     if (s.timer !== undefined) {
@@ -375,17 +786,17 @@ function HomeDashboardViewImpl({
       s.timer = undefined
     }
     s.origin = null
-  }
+  }, [])
 
   // true → this click is the follow-up of a just-fired hold: suppress it
-  const isHeldClick = (key: string): boolean => {
+  const isHeldClick = useCallback((key: string): boolean => {
     const s = holdStateRef.current.get(key)
     if (s?.held) {
       s.held = false
       return true
     }
     return false
-  }
+  }, [])
 
   // issue #57 T1: touch-scroll → focus-reset tracking. One session per touch
   // (pointerdown on the scroller → pointerup), with TWO independent movement
@@ -483,140 +894,86 @@ function HomeDashboardViewImpl({
   // (coverToggleDirection in useHomeEntities, which can read the live store
   // state); this view only forwards the pressed direction and lights up the
   // active-direction button from the column's stored state below.
-  const handleSceneTap = (slot: SceneSlotModel, index: number) => {
-    if (slot.isPlaceholder) showPlaceholderToast(slot.label)
-    onSceneTap?.(slot)
-    onSlotTapped?.(index)
-  }
-  const handleLightTap = (tile: LightTileModel, index: number) => {
-    if (tile.isPlaceholder) showPlaceholderToast(tile.label)
-    onLightTap?.(tile)
-    onSlotTapped?.(index)
-  }
-  const handleCoverAction = (column: CoverColumnModel, direction: 'up' | 'down', index: number) => {
-    if (column.isPlaceholder) showPlaceholderToast(column.label)
-    onCoverAction?.(column, direction)
-    onSlotTapped?.(index)
-  }
-
-  // issue #63, inverted for this device in issue #76: direct positioning from
-  // the position SLIDER — pointer handlers on [data-cover-track] (the
-  // .coverTrack groove). One session per column, keyed `cover-track-${i}`:
-  // pointerdown records the press origin and sends the target position
-  // IMMEDIATELY (a tap is exactly one send), pointermove re-sends it ONLY when
-  // the integer changes (one command per crossed scale step, sub-integer drift
-  // stays silent), pointerup re-sends the final value iff its integer differs
-  // from the last send. The POINTER's target is the % DOWN from the track's top
-  // edge, clamped + rounded to a whole percent — where the finger/thumb sits on
-  // the track, matching the scale labels beside it. ISSUE #76: the SENT HA
-  // value is the inverse of that, `100 - pctDown` — this device's cover entity
-  // reports current_position opposite to the HA convention, and the thumb rides
-  // thumbTopPct = 100 - positionPct (the ONE chokepoint, derived in
-  // homeDashboard.ts), so dragging toward the TOP sends high values and an
-  // open cover ends with its thumb on top. Readout and control share that same
-  // single flip and can never diverge. A SHORT tap (pointer travel ≤
-  // HOLD_SLOP_PX) additionally re-roots the dial onto the column via
-  // onSlotTapped — exactly like tapping one of its ▲ / ▼ buttons; a drag never
-  // does. Placeholder columns only toast: no session is recorded, so moves and
-  // release are ignored. REAL covers without a known position are fully
-  // operable too — the thumb just stays hidden until HA reports
-  // attributes.current_position (issue #63 decision).
-  const coverTrackStateRef = useRef<
-    Map<string, { pointerId: number; originY: number; lastSent: number | null; moved: boolean }>
-  >(new Map())
-
-  // the integer % DOWN from the track's top edge for a pointer at `clientY`
-  // (0 = top, 100 = bottom), clamped + rounded to a whole percent — where the
-  // pointer's thumb position lands on the track (issue #76: the SENT HA value
-  // is its inverse, applied at each send site below). A zero-height rect
-  // (first paint / jsdom) degrades to a full-range clamp at the pointer
-  // position — never NaN.
-  const coverTrackTargetAt = (track: HTMLElement, clientY: number): number => {
-    const rect = track.getBoundingClientRect()
-    const height = rect.height > 0 ? rect.height : 1
-    return Math.min(100, Math.max(0, Math.round(((clientY - rect.top) / height) * 100)))
-  }
-
-  const handleCoverTrackPointerDown = (
-    col: CoverColumnModel,
-    i: number,
-    e: React.PointerEvent<HTMLDivElement>,
-  ) => {
-    if (col.isPlaceholder) {
-      // a placeholder column has no entity to position — toast only
-      showPlaceholderToast(col.label)
-      return
+  //
+  // perf (scroll FPS): the zone handlers are STABLE (empty-dep callbacks over
+  // refs) so the memoized tile components bail out on dial ticks; the live
+  // models and callback props are read through refs refreshed after every
+  // COMMITTED render (layout effect — a render-body write would tear on a
+  // discarded concurrent render, react-hooks/refs).
+  const modelsRef = useRef({ sceneRow, lightGrid, coverSection })
+  const cbRef = useRef({
+    onSceneTap,
+    onLightTap,
+    onCoverAction,
+    onCoverSetPosition,
+    onLightHold,
+    onCoverHold,
+    onSlotTapped,
+  })
+  useLayoutEffect(() => {
+    modelsRef.current = { sceneRow, lightGrid, coverSection }
+    cbRef.current = {
+      onSceneTap,
+      onLightTap,
+      onCoverAction,
+      onCoverSetPosition,
+      onLightHold,
+      onCoverHold,
+      onSlotTapped,
     }
-    const track = e.currentTarget
-    // keep receiving moves even when the pointer drifts off the thin groove —
-    // guarded: jsdom (and some test envs) lack setPointerCapture on elements
-    if (typeof track.setPointerCapture === 'function') {
-      try {
-        track.setPointerCapture(e.pointerId)
-      } catch {
-        // ignore — capture is a nicety, positioning works without it
-      }
-    }
-    // the FIRST command of the press: a tap sends exactly this one value —
-    // issue #76: the sent HA position is the inverse of the % down (so a press
-    // at the TOP sends ~100 and lands an open cover's thumb on top)
-    const target = coverTrackTargetAt(track, e.clientY)
-    const position = 100 - target
-    onCoverSetPosition?.(col, position)
-    coverTrackStateRef.current.set(`cover-track-${i}`, {
-      pointerId: e.pointerId,
-      originY: e.clientY,
-      lastSent: position,
-      moved: false,
-    })
-  }
+  })
 
-  const handleCoverTrackPointerMove = (
-    col: CoverColumnModel,
-    i: number,
-    e: React.PointerEvent<HTMLDivElement>,
-  ) => {
-    const s = coverTrackStateRef.current.get(`cover-track-${i}`)
-    if (!s || e.pointerId !== s.pointerId) return
-    // travel beyond the slop makes this a DRAG (never a tap) — the same
-    // HOLD_SLOP_PX scale as the hold handlers above
-    if (Math.abs(e.clientY - s.originY) > HOLD_SLOP_PX) s.moved = true
-    const target = coverTrackTargetAt(e.currentTarget, e.clientY)
-    // issue #76: compare + send the inverse of the % down — the sent value
-    // changes iff the integer % down does, so "one send per integer change"
-    // (sub-integer drift stays silent) is preserved exactly
-    const position = 100 - target
-    if (position !== s.lastSent) {
-      onCoverSetPosition?.(col, position)
-      s.lastSent = position
-    }
-  }
-
-  const handleCoverTrackPointerUp = (
-    col: CoverColumnModel,
-    i: number,
-    e: React.PointerEvent<HTMLDivElement>,
-  ) => {
-    const key = `cover-track-${i}`
-    const s = coverTrackStateRef.current.get(key)
-    if (!s || e.pointerId !== s.pointerId) return
-    coverTrackStateRef.current.delete(key)
-    // release: send the final value iff its integer changed since the last send
-    // (issue #76: the sent value is again the inverse of the % down)
-    const target = coverTrackTargetAt(e.currentTarget, e.clientY)
-    const position = 100 - target
-    if (position !== s.lastSent) onCoverSetPosition?.(col, position)
-    // a SHORT tap (≤ slop travel) re-roots the dial onto this column — the
-    // same rule as the ▲ / ▼ buttons; a drag never does
-    if (!s.moved) {
-      onSlotTapped?.(sceneRow.length + lightGrid.length + i)
-    }
-  }
-
-  const handleCoverTrackPointerCancel = (i: number) => {
-    // a cancelled press sends nothing further — just drop the session
-    coverTrackStateRef.current.delete(`cover-track-${i}`)
-  }
+  const handleSceneTapAt = useCallback(
+    (chainIndex: number) => {
+      const slot = modelsRef.current.sceneRow[chainIndex]
+      if (!slot) return
+      if (slot.isPlaceholder) showPlaceholderToast(slot.label)
+      cbRef.current.onSceneTap?.(slot)
+      cbRef.current.onSlotTapped?.(chainIndex)
+    },
+    [showPlaceholderToast],
+  )
+  const handleLightTapAt = useCallback(
+    (chainIndex: number) => {
+      const { sceneRow, lightGrid } = modelsRef.current
+      const tile = lightGrid[chainIndex - sceneRow.length]
+      if (!tile) return
+      if (tile.isPlaceholder) showPlaceholderToast(tile.label)
+      cbRef.current.onLightTap?.(tile)
+      cbRef.current.onSlotTapped?.(chainIndex)
+    },
+    [showPlaceholderToast],
+  )
+  const handleCoverActionAt = useCallback(
+    (chainIndex: number, direction: 'up' | 'down') => {
+      const { sceneRow, lightGrid, coverSection } = modelsRef.current
+      const column = coverSection.columns[chainIndex - sceneRow.length - lightGrid.length]
+      if (!column) return
+      if (column.isPlaceholder) showPlaceholderToast(column.label)
+      cbRef.current.onCoverAction?.(column, direction)
+      cbRef.current.onSlotTapped?.(chainIndex)
+    },
+    [showPlaceholderToast],
+  )
+  const handleCoverHoldAt = useCallback(
+    (chainIndex: number) => {
+      const { sceneRow, lightGrid, coverSection } = modelsRef.current
+      const column = coverSection.columns[chainIndex - sceneRow.length - lightGrid.length]
+      if (!column) return
+      if (column.isPlaceholder) showPlaceholderToast(column.label)
+      cbRef.current.onCoverHold?.(column)
+    },
+    [showPlaceholderToast],
+  )
+  const handleLightHoldAt = useCallback((tile: LightTileModel) => {
+    cbRef.current.onLightHold?.(tile)
+  }, [])
+  const handleCoverSetPositionAt = useCallback((column: CoverColumnModel, position: number) => {
+    cbRef.current.onCoverSetPosition?.(column, position)
+  }, [])
+  const handleSlotTappedAt = useCallback((index: number) => {
+    cbRef.current.onSlotTapped?.(index)
+  }, [])
 
   return (
     <div className={styles.root}>
@@ -646,103 +1003,36 @@ function HomeDashboardViewImpl({
         {sceneRow.length > 0 && (
           <div className={styles.sceneRow}>
             {sceneRow.map((slot, i) => (
-              <div
+              <SceneSlotView
                 key={slot.entityId ?? `scene-placeholder-${i}`}
-                // W2-4: focus-chain registry (scene slots occupy chain indices 0..sceneRow)
-                ref={(el) => setSlotEl(i, el)}
-                className={`${styles.sceneBtn}${slot.isPlaceholder ? ` ${styles.placeholder}` : ''}${
-                  i === sceneFocus ? ` ${styles.focused}` : ''
-                }`}
-                // real entities only — placeholders keep entityId null and the
-                // attribute is omitted (a press toasts instead, see above)
-                data-entity-id={slot.entityId}
-                data-dashboard-placeholder={slot.isPlaceholder ? 'true' : undefined}
-                // issue #57 T1: scene slots occupy chain indices 0..sceneRow
-                onClick={() => handleSceneTap(slot, i)}
-              >
-                {/* issue #57 T3: per-slot icon (HA icon first, then label map) */}
-                <MenuIcon name={sceneMenuIcon(slot.icon, slot.label)} size={20} />
-                <span className={styles.sceneLabel}>{slot.label}</span>
-              </div>
+                slot={slot}
+                chainIndex={i}
+                isFocused={i === sceneFocus}
+                onTap={handleSceneTapAt}
+                registerSlot={setSlotEl}
+              />
             ))}
           </div>
         )}
 
         {/* Z2 — light grid (2-column CSS grid, flat slot list from Task A) */}
         <div className={styles.lightGrid}>
-          {lightGrid.map((tile, i) => {
-            // issue #57 T4 readout rule: an OFF dimmable tile shows '0%' next
-            // to 'Aus' (its level is known to be zero); ON with a KNOWN level
-            // shows the number; ON without one (level unknown) shows no number
-            // at all. Non-dimmable tiles keep the plain rule (the level as
-            // reported, null → nothing).
-            const pct =
-              !tile.isOn && tile.dimmable
-                ? '0%'
-                : tile.brightnessPct !== null
-                  ? `${tile.brightnessPct}%`
-                  : null
-            return (
-              <div
-                key={tile.entityId ?? `light-placeholder-${i}`}
-                // W2-4: focus-chain registry (lights start after the scene row)
-                ref={(el) => setSlotEl(sceneRow.length + i, el)}
-                className={`${styles.lightTile}${tile.isOn ? ` ${styles.tileIsOn}` : ` ${styles.tileIsOff}`}${tile.fadingOff ? ` ${styles.tileFadingOff}` : ''}${tile.isPlaceholder ? ` ${styles.placeholder}` : ''}${
-                  i === lightFocus ? ` ${styles.focused}` : ''
-                }`}
-                data-entity-id={tile.entityId}
-                data-dashboard-placeholder={tile.isPlaceholder ? 'true' : undefined}
-                // W2-3a: holdable ONLY when dimmable — placeholders are dimmable by
-                // design, so they hold too (the parent routes the null-entity model)
-                onPointerDown={
-                  tile.dimmable
-                    ? (e) => startHold(`light-${i}`, e, () => onLightHold?.(tile))
-                    : undefined
-                }
-                onPointerMove={tile.dimmable ? (e) => moveHold(`light-${i}`, e) : undefined}
-                onPointerUp={tile.dimmable ? () => releaseHold(`light-${i}`) : undefined}
-                onPointerCancel={tile.dimmable ? () => releaseHold(`light-${i}`) : undefined}
-                onClick={() => {
-                  if (isHeldClick(`light-${i}`)) return // the hold already handled it
-                  // issue #57 T1: lights start after the scene row
-                  handleLightTap(tile, sceneRow.length + i)
-                }}
-              >
-                <span className={styles.tileIcon}>
-                  {/* issue #57 T4: per-tile icon (HA icon first, then label map) */}
-                  <MenuIcon name={lightMenuIcon(tile.icon, tile.label)} size={20} />
-                </span>
-                <div className={styles.tileBody}>
-                  <span className={styles.tileLabel}>{tile.label}</span>
-                  <div className={styles.tileReadout}>
-                    <span className={styles.brightnessBar}>
-                      {/* issue #60: the fill stays mounted at its last level for
-                        the whole turn-off transition window (stale HA
-                        brightness until the fade settles) — the tile's
-                        .tileFadingOff class keeps that state on the warm
-                        amber accent, so the slider never flashes green */}
-                      {tile.brightnessPct !== null && (
-                        <>
-                          <span
-                            className={styles.brightnessFill}
-                            style={{ width: `${tile.brightnessPct}%` }}
-                          />
-                          <span
-                            className={styles.knob}
-                            style={{ left: `${tile.brightnessPct}%` }}
-                          />
-                        </>
-                      )}
-                    </span>
-                    <span className={styles.stateCol}>
-                      {pct !== null && <span className={styles.pct}>{pct}</span>}
-                      <span className={styles.state}>{tile.isOn ? 'An' : 'Aus'}</span>
-                    </span>
-                  </div>
-                </div>
-              </div>
-            )
-          })}
+          {lightGrid.map((tile, i) => (
+            <LightTileView
+              key={tile.entityId ?? `light-placeholder-${i}`}
+              tile={tile}
+              index={i}
+              chainIndex={sceneRow.length + i}
+              isFocused={i === lightFocus}
+              onTap={handleLightTapAt}
+              onHold={handleLightHoldAt}
+              startHold={startHold}
+              moveHold={moveHold}
+              releaseHold={releaseHold}
+              isHeldClick={isHeldClick}
+              registerSlot={setSlotEl}
+            />
+          ))}
         </div>
 
         {/* Z3 — cover section (issue #48: rendered only when real covers exist) */}
@@ -758,126 +1048,25 @@ function HomeDashboardViewImpl({
               <span className={styles.coverSubtitle}>{coverSection.subtitle}</span>
             </div>
             <div className={styles.coverColumns}>
-              {coverSection.columns.map((col, i) => {
-                // issue #62: which ^/v button is ACTIVE while the cover moves —
-                // 'opening' lights ^ (up), 'closing' lights v (down); settled
-                // or unknown states light neither. Read live from the store
-                // state on every render, so the highlight follows the real
-                // motion and clears as soon as HA reports the settled state.
-                const activeDirection =
-                  col.state === 'opening' ? 'up' : col.state === 'closing' ? 'down' : null
-                return (
-                  <div
-                    key={col.entityId ?? `cover-placeholder-${i}`}
-                    // W2-4: focus-chain registry (covers start after scenes + lights)
-                    ref={(el) => setSlotEl(sceneRow.length + lightGrid.length + i, el)}
-                    className={`${styles.coverColumn}${col.isPlaceholder ? ` ${styles.placeholder}` : ''}${
-                      i === coverFocus ? ` ${styles.focused}` : ''
-                    }`}
-                    data-entity-id={col.entityId}
-                    data-dashboard-placeholder={col.isPlaceholder ? 'true' : undefined}
-                  >
-                    <span className={styles.coverLabel}>{col.label}</span>
-                    {/* issue #57 T5, reworked in issue #64: control row — three
-                    elements side by side: the stacked ^ / v BUTTON TILES on
-                    the LEFT, the vertical position SLIDER (track + thumb) in
-                    the MIDDLE and the static percentage SCALE on the RIGHT */}
-                    <div className={styles.coverRow}>
-                      <span className={styles.coverBtns}>
-                        {/* W2-3a: BOTH ^ and v trigger the COLUMN hold (same key) — the
-                        hold is per cover, not per button; a fired hold suppresses
-                        the short-press of that same press on either button */}
-                        <span
-                          className={`${styles.coverBtn}${activeDirection === 'up' ? ` ${styles.coverBtnActive}` : ''}`}
-                          data-cover-action="up"
-                          onPointerDown={(e) =>
-                            startHold(`cover-${i}`, e, () => {
-                              // W2-3: a placeholder column hold reuses the W2-2 toast
-                              // (the parent's onCoverHold is a no-op for these columns)
-                              if (col.isPlaceholder) showPlaceholderToast(col.label)
-                              onCoverHold?.(col)
-                            })
-                          }
-                          onPointerMove={(e) => moveHold(`cover-${i}`, e)}
-                          onPointerUp={() => releaseHold(`cover-${i}`)}
-                          onPointerCancel={() => releaseHold(`cover-${i}`)}
-                          onClick={() => {
-                            if (isHeldClick(`cover-${i}`)) return // the hold already handled it
-                            // issue #57 T1: covers start after scenes + lights
-                            handleCoverAction(col, 'up', sceneRow.length + lightGrid.length + i)
-                          }}
-                        >
-                          {/* issue #75: real arrow glyph (was the plain '^' letter) */}▲
-                        </span>
-                        <span
-                          className={`${styles.coverBtn}${activeDirection === 'down' ? ` ${styles.coverBtnActive}` : ''}`}
-                          data-cover-action="down"
-                          onPointerDown={(e) =>
-                            startHold(`cover-${i}`, e, () => {
-                              // W2-3: a placeholder column hold reuses the W2-2 toast
-                              // (the parent's onCoverHold is a no-op for these columns)
-                              if (col.isPlaceholder) showPlaceholderToast(col.label)
-                              onCoverHold?.(col)
-                            })
-                          }
-                          onPointerMove={(e) => moveHold(`cover-${i}`, e)}
-                          onPointerUp={() => releaseHold(`cover-${i}`)}
-                          onPointerCancel={() => releaseHold(`cover-${i}`)}
-                          onClick={() => {
-                            if (isHeldClick(`cover-${i}`)) return // the hold already handled it
-                            // issue #57 T1: covers start after scenes + lights
-                            handleCoverAction(col, 'down', sceneRow.length + lightGrid.length + i)
-                          }}
-                        >
-                          {/* issue #75: real arrow glyph (was the plain 'v' letter) */}▼
-                        </span>
-                      </span>
-                      {/* issue #57 T5, reworked in issue #64, made interactive in
-                      issue #63, inverted for this device in issue #76: the vertical
-                      position slider — a visible track (groove) with an amber THUMB
-                      handle. The [data-cover-track] element below is the drag/tap
-                      TARGET for direct positioning (handlers above): the pointer's %
-                      DOWN from the track's top edge is where the thumb lands, and the
-                      SENT HA value is its inverse (100 - pctDown), because this
-                      device's entity reports current_position opposite to the HA
-                      convention. The thumb rides thumbTopPct = 100 - positionPct —
-                      the ONE chokepoint derived in homeDashboard.ts, so readout and
-                      control share one flip: physically open (raw 100) → thumb TOP,
-                      physically closed (raw 0) → BOTTOM. The static scale beside it
-                      is UNCHANGED: '0% (Auf)' at the TOP down to '100% (Zu)' at the
-                      BOTTOM, each label pinned to its exact track height (top:
-                      <value>%, vertically centered). */}
-                      <div className={styles.coverSlider}>
-                        <div
-                          className={styles.coverTrack}
-                          data-cover-track="true"
-                          onPointerDown={(e) => handleCoverTrackPointerDown(col, i, e)}
-                          onPointerMove={(e) => handleCoverTrackPointerMove(col, i, e)}
-                          onPointerUp={(e) => handleCoverTrackPointerUp(col, i, e)}
-                          onPointerCancel={() => handleCoverTrackPointerCancel(i)}
-                        >
-                          {/* issue #76: the thumb rides thumbTopPct = 100 - positionPct
-                                (the derived chokepoint in homeDashboard.ts), so this
-                                device's raw 100 (physically open) lands at the TOP */}
-                          {col.thumbTopPct !== null && (
-                            <span
-                              className={styles.coverThumb}
-                              style={{ top: `${col.thumbTopPct}%` }}
-                            />
-                          )}
-                        </div>
-                        <span className={styles.coverScale}>
-                          {[0, 25, 50, 75, 100].map((mark) => (
-                            <span key={mark} style={{ top: `${mark}%` }}>
-                              {mark === 0 ? '0% (Auf)' : mark === 100 ? '100% (Zu)' : `${mark}%`}
-                            </span>
-                          ))}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                )
-              })}
+              {coverSection.columns.map((col, i) => (
+                <CoverColumnView
+                  key={col.entityId ?? `cover-placeholder-${i}`}
+                  col={col}
+                  index={i}
+                  chainIndex={sceneRow.length + lightGrid.length + i}
+                  isFocused={i === coverFocus}
+                  onAction={handleCoverActionAt}
+                  onHold={handleCoverHoldAt}
+                  onSetPosition={handleCoverSetPositionAt}
+                  onTapped={handleSlotTappedAt}
+                  showToast={showPlaceholderToast}
+                  startHold={startHold}
+                  moveHold={moveHold}
+                  releaseHold={releaseHold}
+                  isHeldClick={isHeldClick}
+                  registerSlot={setSlotEl}
+                />
+              ))}
             </div>
           </section>
         )}

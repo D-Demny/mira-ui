@@ -229,7 +229,10 @@ interface ContentCarouselProps {
   underflowCollapsed?: boolean
 }
 
-export function ContentCarousel({
+// perf (scroll FPS): memo — MainMenuView re-renders on unrelated state (color
+// settle, toasts) while the carousel props stay tick-stable; the shallow
+// compare then skips the whole port instead of diffing every card element.
+function ContentCarouselImpl({
   cards,
   categoryId,
   activeTrackKey,
@@ -807,3 +810,5 @@ export function ContentCarousel({
     </div>
   )
 }
+
+export const ContentCarousel = memo(ContentCarouselImpl)

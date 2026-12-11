@@ -48,6 +48,11 @@ interface Props {
   onRowTap: (index: number) => void
   onSliderChange: (rowId: string, value: number) => void
   onToggleAuto: () => void
+  // perf (scroll FPS): scrollIntoView behavior for focus moves — the parent
+  // passes 'auto' while the rotary dial walks the list (bug47 idiom: smooth
+  // interpolation per tick stacks animations and fights the next tick) and
+  // 'smooth' for programmatic/touch moves
+  scrollBehavior?: 'auto' | 'smooth'
 }
 
 function SunIcon() {
@@ -71,6 +76,7 @@ function SettingsListImpl({
   onRowTap,
   onSliderChange,
   onToggleAuto,
+  scrollBehavior = 'smooth',
 }: Props) {
   const rowRefs = useRef<Map<string, HTMLElement>>(new Map())
   // scroll only on an actual focus change, not on rows re-rendering with new
@@ -82,9 +88,9 @@ function SettingsListImpl({
     lastFocusedRef.current = focusedIndex
     const id = rows[focusedIndex]?.id
     if (id) {
-      rowRefs.current.get(id)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      rowRefs.current.get(id)?.scrollIntoView({ behavior: scrollBehavior, block: 'center' })
     }
-  }, [focusedIndex, rows])
+  }, [focusedIndex, rows, scrollBehavior])
 
   return (
     <div className={styles.list} aria-label="Einstellungen">
