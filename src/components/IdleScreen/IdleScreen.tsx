@@ -109,10 +109,14 @@ function IdleScreenImpl({
       ? devices.filter((d) => d.id === defaultDeviceId)
       : devices
   // issue #48: the MA list gets the same treatment from its own stored
-  // Standard-Gerät — pinned while source is 'ma' and a value is set
+  // Standard-Gerät — pinned while source is 'ma' and a value is set.
+  // Graceful fallback: if the stored default no longer resolves to a served
+  // player (e.g. a dissolved WiiM group — its "group:" entry vanishes from
+  // /ma/devices), show the full list instead of blanking the picker.
+  const matchedMaDevices = maDevices.filter((d) => d.id === maDefaultDeviceId)
   const filteredMaDevices =
-    maMode && maDefaultDeviceId && maDefaultDeviceId !== ''
-      ? maDevices.filter((d) => d.id === maDefaultDeviceId)
+    maMode && maDefaultDeviceId && maDefaultDeviceId !== '' && matchedMaDevices.length > 0
+      ? matchedMaDevices
       : maDevices
   return (
     <div className={styles.idle}>

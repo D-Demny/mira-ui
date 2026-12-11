@@ -94,6 +94,25 @@ describe('IdleScreen (issue #95 idle dashboard)', () => {
     expect(screen.queryByText('Kitchen')).not.toBeInTheDocument()
   })
 
+  it('falls back to the full MA list when maDefaultDeviceId no longer resolves (stale group default)', async () => {
+    server.use(
+      http.get('*/ma/devices', () =>
+        HttpResponse.json({
+          devices: [
+            { id: 'ma-1', name: 'Kitchen', available: true },
+            { id: 'ma-2', name: 'Garden', available: true },
+          ],
+        }),
+      ),
+    )
+    // a stored "group:" default whose group has dissolved matches no served
+    // player — the picker must show all devices, not blank out
+    render(<IdleScreen connected devices={DEVICES} source="ma" maDefaultDeviceId="group:ma-2" />)
+
+    await waitFor(() => expect(screen.getByText('Kitchen')).toBeInTheDocument())
+    expect(screen.getByText('Garden')).toBeInTheDocument()
+  })
+
   it('renders a scene tile per configured scene and tapping it sends scene/turn_on', async () => {
     localStorage.setItem(
       SELECTION_LS_KEY,
